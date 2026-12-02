@@ -10,6 +10,28 @@ import archive
 from quality import star_measurements, refine_field_metrics, inspect_one
 
 
+def test_stellar_colour_retains_nebula_and_luminance():
+    from stellar_colour import transfer_chroma, colour_ratio, LUMA
+    yy,xx=np.mgrid[:96,:96]
+    cloud=.08+.07*np.exp(-((xx-25)**2+(yy-58)**2)/650)
+    star=np.exp(-((xx-61)**2+(yy-39)**2)/10)
+    rgb=cloud[...,None]*np.array([1.4,.8,.6])+star[...,None]*np.array([.15,.25,.7])
+    mask=star.astype('float32');mask[mask<1e-4]=0
+    ratio=np.broadcast_to(colour_ratio([1.5,1, .7],[1,1,1]),rgb.shape)
+    out=transfer_chroma(rgb.astype('float32'),mask,ratio)
+    np.testing.assert_allclose(out@LUMA,rgb@LUMA,atol=2e-7)
+    np.testing.assert_allclose(out[mask==0],rgb[mask==0],atol=2e-7)
+    assert out[39,61,2]<rgb[39,61,2] and out[39,61,0]>rgb[39,61,0]
+    assert np.isfinite(out).all() and out.min()>=0 and out.max()<=1
+
+
+def test_stellar_colour_rejects_nonpositive_flux_and_invalid_strength():
+    from stellar_colour import colour_ratio,transfer_chroma
+    with pytest.raises(ValueError):colour_ratio([1,-1,2],[1,1,1])
+    with pytest.raises(ValueError):colour_ratio([1,np.nan,2],[1,1,1])
+    with pytest.raises(ValueError):transfer_chroma(None,None,None,strength=1.1)
+
+
 def test_same_star_photometry_recovers_cloud_attenuation_with_outliers():
     from photometry import relative_throughput
     rng=np.random.default_rng(81)

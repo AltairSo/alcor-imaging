@@ -8,7 +8,7 @@ CORE_REF='23bbf079057d1546f55a0c158f74f4d38cd7ee05'
 
 
 def build(destination=None):
-    modules={name:(HERE/name).read_text() for name in ['archive.py','quality.py','process.py','photometry.py','finish.py','report.py','test_workflow.py']}
+    modules={name:(HERE/name).read_text() for name in ['archive.py','quality.py','process.py','photometry.py','finish.py','report.py','soft_presentation.py','clean_presentation.py','ha_presentation.py','stellar_colour.py','test_workflow.py']}
     cells=[]
     def md(text):cells.append({'cell_type':'markdown','metadata':{},'source':text.splitlines(True)})
     def code(text,form=False):cells.append({'cell_type':'code','metadata':{'cellView':'form'} if form else {},'execution_count':None,'outputs':[],'source':text.splitlines(True)})

@@ -121,6 +121,22 @@ separate native-size PNG/TIFF and a full-field, aspect-preserving HD downsample,
 plus a same-scale comparison and parameters. It does not create extra resolution
 or claim complete noise removal; faint small-scale detail is also softened.
 
+For an H-alpha-dominated target with weak OIII/SII, inspect
+`ha_presentation.support_with_ha(folder, palette='HOO')` after the soft-cloud
+pass. It blends measured H-alpha into the presentation luminance outside
+stellar profiles, with fixed chroma smoothing. This can prevent weaker-channel
+noise from dominating cloud texture. It is a synthetic luminance choice, not
+broadband L; weak OIII/SII morphology receives less weight. Compare native crops
+before choosing it over the base or non-local-means alternatives.
+
+With same-session RGB masters, `stellar_colour.apply_rgb_star_colour` can use
+their aperture fluxes to adjust compact stellar chroma. Set
+`input_suffix='_Ha_Detail'` after the H-alpha-supported pass or use the default
+`'_Clean_Clouds'`. Empirical ensemble balance is not catalogue calibration.
+Saturated/uncertain stellar measurements use neutral chroma. The function
+checks that luminance is retained, verifies the saved 16-bit TIFF, and exports
+full-size PNG/TIFF plus a 1920-pixel-wide downsample. It adds no stars or detail.
+
 Validation (run in Colab):
 
 ```bash
