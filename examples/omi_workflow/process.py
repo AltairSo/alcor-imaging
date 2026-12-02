@@ -69,13 +69,17 @@ def choose_reference(selected, reference_path=None):
     return min(selected,key=lambda r:(r.get('filter') not in {'Ha','L'},r.get('fwhm_px') or 100))
 
 
-def process_target(root,target,night=None,binning=4,backend='gpu',include_review=False,reference_path=None):
+def process_target(root,target,night=None,binning=4,backend='gpu',include_review=False,reference_path=None,
+                   nights=None,photometric_scales=None):
     root=Path(root)
+    if night and nights is not None:raise ValueError('Choose night or nights, not both')
+    requested_nights=set(nights) if nights is not None else ({night} if night else None)
+    if requested_nights is not None and not requested_nights:raise ValueError('nights must not be empty')
     rows=json.loads((root/'quality'/'frame_report.json').read_text())
     overrides=json.loads((root/'quality'/'overrides.json').read_text()) if (root/'quality'/'overrides.json').exists() else {}
     selected=[]
     for r in rows:
-        if r.get('object')!=target or (night and r.get('night')!=night):continue
+        if r.get('object')!=target or (requested_nights is not None and r.get('night') not in requested_nights):continue
         status=overrides.get(r['path'],{}).get('status',r['status'])
         if status not in ({'candidate','review','accepted'} if include_review else {'candidate','accepted'}):continue
         if str(r.get('image_type','')).upper() not in {'LIGHT','LIGHT FRAME'}:continue
@@ -85,10 +89,17 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
     if len({compatible_key(r) for r in selected})!=1:
         raise ValueError('Incompatible detector/gain/geometry groups: process them separately')
     if binning not in {1,2,4}:raise ValueError('binning must be 1, 2 or 4')
+    scales={r['path']:1. for r in selected}
+    if photometric_scales is not None:
+        if any(r['path'] not in photometric_scales for r in selected):
+            raise ValueError('Photometric normalization must cover every selected light')
+        scales={r['path']:float(photometric_scales[r['path']]) for r in selected}
+        if not all(np.isfinite(v) and .2<=v<=4 for v in scales.values()):
+            raise ValueError('Invalid photometric normalization factor')
     label=re.sub(r'[^A-Za-z0-9_-]+','_',target).strip('_')
     ref=choose_reference(selected,reference_path)
     run_hash=hashlib.sha256(json.dumps({'paths':sorted(r['path'] for r in selected),'binning':binning,
-                                      'reference':ref['path'],'version':2},sort_keys=True).encode()).hexdigest()[:10]
+                                      'reference':ref['path'],'photometric_scales':scales,'version':3},sort_keys=True).encode()).hexdigest()[:10]
     out=root/'processed'/label/(str(night or 'compatible_nights')+f'_bin{binning}_{run_hash}')
     out.mkdir(parents=True,exist_ok=True)
     def cache(r):return np.load(root/'quality'/'cache'/(r['id']+'.npy'))
@@ -98,7 +109,8 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
         try:
             small=cache(r)
             matrix,stats=(np.eye(3),{'matches':len(ref_cat),'rms_binned_px':0.,'scale':1.}) if r['id']==ref['id'] else transform(catalog(small),ref_cat)
-            rec={'path':r['path'],'filter':r.get('filter'),'status':'registered','matrix_bin4':matrix.tolist(),**stats}
+            rec={'path':r['path'],'filter':r.get('filter'),'status':'registered','matrix_bin4':matrix.tolist(),
+                 'photometric_scale':scales[r['path']],**stats}
             grouped[r['filter']].append((r,matrix))
         except Exception as e:
             rec={'path':r['path'],'status':'registration_rejected','reason':str(e)}
@@ -117,17 +129,20 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
                     a=np.asarray(next(x.data for x in hdus if int(x.header.get('NAXIS',0))==2),dtype=np.float32)
                 if binning!=1:a=bin_mean(a,binning)
             # Only a scalar pedestal. Do not fit away extended nebulae automatically.
-            a=(a-float(r['background_adu']))/float(r['exposure'])
+            scale=scales[r['path']]
+            a=(a-float(r['background_adu']))/float(r['exposure'])*scale
             aligned.append(warp_affine(a,rebin_matrix(matrix,4,binning),shape,backend=backend))
-            weights.append((float(r['exposure'])/max(float(r['noise_adu']),1))**2)
+            weights.append((float(r['exposure'])/(max(float(r['noise_adu']),1)*scale))**2)
             seconds+=float(r['exposure'])
-        weights=np.asarray(weights);weights=np.clip(weights/np.median(weights),0.25,4)
+        weights=np.asarray(weights);weights=np.clip(weights/np.median(weights),.05 if photometric_scales is not None else .25,4)
         master=stack(aligned,StackConfig(method='sigma_clip_mean',sigma=3,max_iterations=3,tile_size=384,backend=backend),weights=weights)
         del aligned
         masters[filt]=master
         head=fits.Header();head['OBJECT']=target;head['FILTER']=filt;head['EXPTIME']=seconds
         head['NCOMBINE']=len(items);head['SOFTBIN']=binning;head['BUNIT']='ADU/s';head['CALSTAT']='LIGHTS_ONLY'
         head['HISTORY']='Scalar background removed; registered and sigma-clipped. No dark/flat correction.'
+        head['PHOTNORM']=photometric_scales is not None
+        if photometric_scales is not None:head['HISTORY']='Same-filter stellar-flux normalization; inverse variance weights include scaling.'
         fits.PrimaryHDU(master,header=head).writeto(out/(f'master_{filt}_bin{binning}.fits'),overwrite=True)
         display_mono(master,(1800,1800)).save(out/(f'master_{filt}_preview.png'))
         by_night={}
@@ -168,6 +183,9 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
     fits.PrimaryHDU(valid.astype('uint8')).writeto(out/'common_coverage.fits',overwrite=True)
     report={'target':target,'night':night,'binning':binning,'backend':backend,'palette':palette,
             'reference':ref['path'],'reference_selection':'explicit' if reference_path else 'automatic_sharpness',
+            'requested_nights':sorted(requested_nights) if requested_nights is not None else None,
+            'photometric_normalization':{'applied':photometric_scales is not None,'scale_factors':scales,
+                                        'weighting':'Inverse variance after flux normalization; not absolute photometry.'},
             'observing_nights':sorted({r['night'] for items in grouped.values() if len(items)>=3 for r,_ in items}),
             'channels':integration,'display_gains':gains,'crop_xy':[x0,y0,x1,y1],
             'limitations':['Lights only: no matching darks/flats supplied.','Quicklook uses global display balance, not measured filter transmission.',

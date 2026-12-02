@@ -10,6 +10,65 @@ import archive
 from quality import star_measurements, refine_field_metrics, inspect_one
 
 
+def test_same_star_photometry_recovers_cloud_attenuation_with_outliers():
+    from photometry import relative_throughput
+    rng=np.random.default_rng(81)
+    transmission=np.array([.3,.5,.8,1,1,1,1,1.])
+    stars=np.geomspace(100,4000,80)
+    flux=transmission[:,None]*stars*rng.normal(1,.01,(8,80))
+    flux[0,:8]*=4  # variable/contaminated measurements must not dominate
+    flux[2,10:20]=np.nan
+    level,count,scatter=relative_throughput(flux)
+    np.testing.assert_allclose(level,transmission,atol=.02)
+    assert min(count)>=60 and max(scatter)<.04
+
+
+def test_apertures_remove_sky_offset_and_preserve_attenuation():
+    from photometry import aperture_fluxes
+    yy,xx=np.mgrid[:80,:80]
+    signal=300*np.exp(-((xx-38.3)**2+(yy-41.7)**2)/2)
+    clear=aperture_fluxes(500+signal,[[38.3,41.7]])
+    cloudy=aperture_fluxes(900+.45*signal,[[38.3,41.7]])
+    np.testing.assert_allclose(cloudy/clear,.45,atol=1e-5)
+    assert np.isnan(aperture_fluxes(500+20*signal,[[38.3,41.7]])[0])
+
+
+def test_field_overlap_accepts_meridian_flip_but_measures_lost_field():
+    from photometry import field_overlap
+    assert field_overlap(np.eye(3),(100,200))==1
+    flip=np.array([[-1,0,199],[0,-1,99],[0,0,1.]])
+    assert field_overlap(flip,(100,200))==1
+    shifted=np.array([[1,0,100],[0,1,0],[0,0,1.]])
+    assert abs(field_overlap(shifted,(100,200))-.5)<.02
+
+
+def test_normalized_integration_recovers_scene_and_limits_selected_nights(tmp_path,monkeypatch):
+    import process
+    cache=tmp_path/'quality/cache';cache.mkdir(parents=True)
+    yy,xx=np.mgrid[:128,:128]
+    scene=(.2+2*np.exp(-((xx-62)**2+(yy-60)**2)/350)).astype('float32')
+    rows=[];scales={}
+    for i,transmission in enumerate([1.,.7,.8]):
+        key=str(i);path=f'chosen/{key}.fits'
+        np.save(cache/(key+'.npy'),100+10*transmission*scene)
+        rows.append({'id':key,'path':path,'object':'test','night':'chosen','filter':'Ha',
+                     'status':'candidate','image_type':'LIGHT','exposure':10,'noise_adu':2,
+                     'background_adu':100,'shape':[512,512],'fwhm_px':5})
+        scales[path]=1/transmission
+    rows.append({**rows[0],'id':'unwanted','path':'other/missing.fits','night':'other'})
+    (tmp_path/'quality/frame_report.json').write_text(json.dumps(rows))
+    monkeypatch.setattr(process,'catalog',lambda a:np.zeros((20,2)))
+    monkeypatch.setattr(process,'transform',lambda a,b:(np.eye(3),{'matches':20,'rms_binned_px':0.,'scale':1.}))
+    result=process.process_target(tmp_path,'test',nights=['chosen'],binning=4,backend='cpu',
+                                  reference_path='chosen/0.fits',photometric_scales=scales)
+    master=fits.getdata(result['output']+'/master_Ha_bin4.fits')
+    np.testing.assert_allclose(master[2:-2,2:-2],scene[2:-2,2:-2],atol=3e-6)
+    channel=result['channels']['Ha']
+    assert channel['frames']==3 and channel['seconds']==30
+    assert set(channel['by_night'])=={'chosen'}
+    np.testing.assert_allclose(np.array(channel['weights'])/channel['weights'][0],[1,.49,.64])
+
+
 def test_reference_override_can_anchor_inspected_field():
     from process import choose_reference
     wrong={'path':'wrong-field-ha.fits','filter':'Ha','fwhm_px':2.0}

@@ -88,6 +88,24 @@ The path must belong to a selected, compatible light frame; every other frame
 still has to pass stellar registration. The reference is part of the run hash.
 Using `night=None` combines compatible archived nights, with frame counts and
 exposure seconds per night retained under each channel's `by_night` report.
+Pass `nights=[...]` to limit a combination to explicitly chosen sessions.
+
+Round stars do not establish clear conditions. For variable transparency, run
+`photometry.audit_target(root, target, nights, reference_path)` after inspecting
+the reference. It compares the same unsaturated stars within each filter, using
+local sky apertures, a robust clear-frame reference, and actual registered field
+overlap. Its default conservative screen excludes frames below 65% relative
+transmission or 80% overlap. These are recorded quality choices, not universal
+physical cutoffs. Inspect the report and merge its `decisions` into
+`quality/overrides.json` while preserving existing decisions. Pass the returned
+`scale_factors` as `photometric_scales` to `process_target`.
+
+Every selected exposure must have a valid factor. Integration scales the signal
+and propagates the factor into inverse-variance weights, so a cloudy frame is
+not given clear-frame weight after brightening. Factors, selection, per-night
+contributions and the reference are retained in the run hash and reports. This
+is relative same-filter normalization, not catalogue colour calibration or a
+substitute for darks/flats. The audit never edits the originals.
 
 For inspected residual correlated grain, `clean_presentation.clean_grain`
 can follow the optional soft-cloud pass. It applies joint RGB non-local means
