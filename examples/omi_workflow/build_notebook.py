@@ -4,11 +4,11 @@ import json
 from pathlib import Path
 
 HERE=Path(__file__).parent
-CORE_REF='23bbf079057d1546f55a0c158f74f4d38cd7ee05'
+CORE_REF='d7415250af75270609bf151f1bf4db865855ff4c'
 
 
 def build(destination=None):
-    modules={name:(HERE/name).read_text() for name in ['archive.py','quality.py','process.py','photometry.py','finish.py','report.py','soft_presentation.py','clean_presentation.py','ha_presentation.py','stellar_colour.py','test_workflow.py']}
+    modules={name:(HERE/name).read_text() for name in ['archive.py','quality.py','process.py','photometry.py','sensor_calibration.py','test_sensor_calibration.py','finish.py','report.py','soft_presentation.py','clean_presentation.py','ha_presentation.py','stellar_colour.py','test_workflow.py']}
     cells=[]
     def md(text):cells.append({'cell_type':'markdown','metadata':{},'source':text.splitlines(True)})
     def code(text,form=False):cells.append({'cell_type':'code','metadata':{'cellView':'form'} if form else {},'execution_count':None,'outputs':[],'source':text.splitlines(True)})
@@ -31,8 +31,27 @@ REFERENCE_PATH = "" #@param {type:"string"}
 BINNING = 2 #@param [1, 2, 4] {type:"raw"}
 RUN_PROCESSING = True #@param {type:"boolean"}
 FINISH_IMAGES = True #@param {type:"boolean"}
+SOFT_CLOUDS = True #@param {type:"boolean"}
+STAR_REDUCTION = 0.20 #@param {type:"number"}
+PREFERRED_PALETTE = "Auto" #@param ["Auto", "SHO", "HOO", "RGB"]
 DISPLAY_IMAGES = False #@param {type:"boolean"}
 ARCHIVE_PATH = "/content/drive/MyDrive/Astro/OMI_Archive" #@param {type:"string"}
+USE_SENSOR_CALIBRATION = True #@param {type:"boolean"}
+CALIBRATION_PATH = "/content/drive/MyDrive/Astro/B20_Calibration_Library" #@param {type:"string"}
+# Supply a list only after reviewing the missing-dark limitation for those exposures.
+BIAS_ONLY_EXPOSURES = []
+# Rejected darks must be excluded during master construction, not rescaled.
+# Leave these empty for normal matched calibration. Evidence is required to
+# build a bias/flat-only library when the supplied darks are unusable.
+EXCLUDE_DARKS_REASON = None
+FLAT_DARK_BOUND = None  # {"upper_adu":..., "exposure_seconds":..., "evidence":"..."}
+# Optional first-time calibration import: [{"kind":"BIAS","label":"session/BIAS","url":"..."}, ...]
+# Keep this notebook private if shared links are entered.
+CALIBRATION_SOURCES = []
+# Optional global display recipe; never changes archived linear masters.
+DISPLAY_SETTINGS = {}
+SKY_MARGIN_SIGMA = 0.0
+HA_DETAIL_FRACTION = 0.65
 ''',True)
     code(f'''#@title 2. Connect Drive and install the pinned Alcor core
 from google.colab import drive
@@ -63,7 +82,7 @@ saved=ROOT/'workflow';saved.mkdir(exist_ok=True)
 for name,source in MODULES.items():(saved/name).write_text(source)
 (saved/'source_hashes.json').write_text(json.dumps({n:hashlib.sha256(s.encode()).hexdigest() for n,s in MODULES.items()},indent=2))
 (saved/'environment.txt').write_text(subprocess.check_output([sys.executable,'-m','pip','freeze'],text=True))
-checks=subprocess.run([sys.executable,'-m','pytest','-q',str(WORK/'test_workflow.py')],cwd=WORK,capture_output=True,text=True)
+checks=subprocess.run([sys.executable,'-m','pytest','-q',str(WORK/'test_workflow.py'),str(WORK/'test_sensor_calibration.py')],cwd=WORK,capture_output=True,text=True)
 print(checks.stdout)
 assert checks.returncode==0, checks.stderr
 import importlib
@@ -71,6 +90,33 @@ importlib.invalidate_caches()
 for filename in MODULES:
     module=filename.removesuffix('.py')
     if module in sys.modules:importlib.reload(sys.modules[module])
+''',True)
+    md('''### Sensor calibration
+
+Match camera, gain, offset, hardware binning, geometry and temperature. Exact-exposure raw darks already contain bias; it is subtracted only once. Bias-corrected flats are normalized per filter and applied before software binning and alignment. Shared links belong in this private notebook, never a public repository.
+
+The master library is reusable. A missing dark exposure stops processing unless that exposure is explicitly listed under `BIAS_ONLY_EXPOSURES`; those frames receive bias/flat correction and a clearly recorded missing-dark limitation. CMOS darks are not automatically scaled. A header match does not prove a dark is usable: a dark brighter than the measured science background is rejected before application. If the dark library fails quality inspection, `EXCLUDE_DARKS_REASON` and a documented independent `FLAT_DARK_BOUND` allow an explicitly limited bias/flat workflow. Flats must also match the optical train and dust configuration; inspect the correction on older sessions.''')
+    code('''#@title Build or load the matched sensor calibration library
+from archive import import_folder_link,atomic_json
+from sensor_calibration import build_library,SensorLibrary,stage_originals
+calibration=None
+if USE_SENSOR_CALIBRATION:
+    calroot=Path(CALIBRATION_PATH)
+    if CALIBRATION_SOURCES:
+        atomic_json(calroot/'sources.private.json',CALIBRATION_SOURCES)
+        for item in CALIBRATION_SOURCES:
+            imported=import_folder_link(item['url'],calroot,item['label'],staging='/content/calibration_staging')
+            assert not any(r.get('fits_error') for r in imported), 'Inspect damaged calibration FITS'
+        staged=stage_originals(calroot)
+        library=build_library(calroot,backend='gpu',raw_root=staged,
+                              exclude_darks_reason=EXCLUDE_DARKS_REASON,flat_dark_bound=FLAT_DARK_BOUND)
+    else:
+        current=calroot/'current_library.json'
+        assert current.exists(), 'Import matched calibration folders first, or explicitly disable sensor calibration.'
+        library=json.loads(current.read_text())
+    calibration=SensorLibrary(library,allow_bias_only_exposures=BIAS_ONLY_EXPOSURES,master_cache='/content/calibration_masters')
+    print('Calibration library:',calibration.identity)
+    if library.get('dark_exclusion_reason'):print('DARKS EXCLUDED:',library['dark_exclusion_reason'])
 ''',True)
     md('''### Transfer and archive
 
@@ -95,7 +141,7 @@ print('Originals:',ROOT/'raw')
 
 The report distinguishes candidate, review and rejected frames. The Moon's illumination is context, not a rejection criterion. Measurements include native star profiles, full-field trails, noise, background, gradients, saturation and row/column patterns. Review and rejected frames stay on Drive and are excluded from automatic processing.
 
-The supplied data contain lights only. Without matching darks/flats, fixed-pattern noise and illumination errors may remain. Inspect `QUALITY_REPORT.md`, `quality/frame_report.csv`, and the per-frame JPG review sheets. Manual decisions can be recorded in `quality/overrides.json` by relative raw path, with `status` and `reason`.''')
+These initial metrics describe the raw lights. The calibrated path recomputes background/noise weights and same-star photometry after sensor correction. Inspect `QUALITY_REPORT.md`, `quality/frame_report.csv`, and the per-frame JPG review sheets. Manual decisions can be recorded in `quality/overrides.json` by relative raw path, with `status` and `reason`.''')
     code('''#@title 5. Screen the archive and summarize observing sessions
 from quality import scan
 from report import summarize
@@ -116,17 +162,43 @@ HOO and its amber/blue alternative both use only Hα and OIII; SHO requires meas
     code('''#@title 6. Process the chosen target on the GPU and save results
 from process import process_target
 if RUN_PROCESSING:
-    result=process_target(ROOT,TARGET,night=OBSERVING_NIGHT or None,binning=int(BINNING),backend='gpu',reference_path=REFERENCE_PATH or None)
-    print(json.dumps(result,indent=2))
+    from photometry import audit_target
+    selected_nights=[OBSERVING_NIGHT] if OBSERVING_NIGHT else sorted({r['night'] for r in rows if r.get('object')==TARGET})
+    audit=audit_target(ROOT,TARGET,selected_nights,REFERENCE_PATH or None,calibration=calibration)
+    decisions={p:{'status':'accepted','source':'stellar_flux_audit','reason':'Passed calibrated same-star audit'} for p in audit['scale_factors']}
+    decisions.update(audit['decisions'])
+    result=process_target(ROOT,TARGET,nights=selected_nights,binning=int(BINNING),backend='gpu',
+        reference_path=REFERENCE_PATH or None,calibration=calibration,
+        photometric_scales=audit['scale_factors'],selection_overrides=decisions)
+    for channel,record in result['channels'].items():
+        print(channel,record['status'],record['frames'],'frames',record.get('seconds',0),'seconds')
     print('Results:',result['output'])
     preview=Path(result['output'])/'colour_quicklook.png'
     if FINISH_IMAGES:
-        from finish import render
-        presentation=render(result)
+        from finish import render,prepare
+        parameters=prepare(result['output'],plane=False)
+        for channel in parameters['channels']:
+            parameters['backgrounds'][channel]+=float(SKY_MARGIN_SIGMA)*parameters['noise_bin4'][channel]
+        presentation=render(result,settings=DISPLAY_SETTINGS,parameters=parameters)
         print('Finished presentations:',presentation['output'])
         available=presentation['exports']
         preferred=next((p for p in ['SHO','HOO','RGB'] if p in available),next(iter(available)))
+        if PREFERRED_PALETTE in available:preferred=PREFERRED_PALETTE
         preview=Path(presentation['output'])/(preferred+'.png')
+        if SOFT_CLOUDS and 'Ha' in presentation['parameters']['channels']:
+            from soft_presentation import soften
+            from ha_presentation import support_with_ha
+            from stellar_colour import apply_rgb_star_colour
+            folder=Path(presentation['output'])
+            for palette in ['SHO','HOO','HOO_Amber_Blue']:
+                if palette not in available:continue
+                soften(folder,palette=palette,star_reduction=float(STAR_REDUCTION))
+                support_with_ha(folder,palette=palette,fraction=float(HA_DETAIL_FRACTION))
+                suffix='_Ha_Detail'
+                if set('RGB')<=set(presentation['parameters']['channels']):
+                    apply_rgb_star_colour(folder,palette=palette,input_suffix=suffix)
+                    suffix='_Final'
+                if palette==preferred:preview=folder/(palette+suffix+'.png')
     if DISPLAY_IMAGES:
         from IPython.display import display,Image
         display(Image(filename=str(preview),width=1000))
