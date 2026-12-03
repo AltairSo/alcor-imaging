@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -70,13 +71,14 @@ def choose_reference(selected, reference_path=None):
 
 
 def process_target(root,target,night=None,binning=4,backend='gpu',include_review=False,reference_path=None,
-                   nights=None,photometric_scales=None):
+                   nights=None,photometric_scales=None,calibration=None,selection_overrides=None):
     root=Path(root)
     if night and nights is not None:raise ValueError('Choose night or nights, not both')
     requested_nights=set(nights) if nights is not None else ({night} if night else None)
     if requested_nights is not None and not requested_nights:raise ValueError('nights must not be empty')
     rows=json.loads((root/'quality'/'frame_report.json').read_text())
     overrides=json.loads((root/'quality'/'overrides.json').read_text()) if (root/'quality'/'overrides.json').exists() else {}
+    if selection_overrides is not None:overrides={**overrides,**selection_overrides}
     selected=[]
     for r in rows:
         if r.get('object')!=target or (requested_nights is not None and r.get('night') not in requested_nights):continue
@@ -99,10 +101,15 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
     label=re.sub(r'[^A-Za-z0-9_-]+','_',target).strip('_')
     ref=choose_reference(selected,reference_path)
     run_hash=hashlib.sha256(json.dumps({'paths':sorted(r['path'] for r in selected),'binning':binning,
-                                      'reference':ref['path'],'photometric_scales':scales,'version':3},sort_keys=True).encode()).hexdigest()[:10]
+                                      'reference':ref['path'],'photometric_scales':scales,
+                                      'calibration':calibration.identity if calibration is not None else None,
+                                      'calibration_policy':calibration.allow_bias_only_exposures if calibration is not None else None,
+                                      'version':4},sort_keys=True).encode()).hexdigest()[:10]
     out=root/'processed'/label/(str(night or 'compatible_nights')+f'_bin{binning}_{run_hash}')
     out.mkdir(parents=True,exist_ok=True)
-    def cache(r):return np.load(root/'quality'/'cache'/(r['id']+'.npy'))
+    def cache(r):
+        if calibration is not None:return calibration.frame(root,r,binning=4)[0]
+        return np.load(root/'quality'/'cache'/(r['id']+'.npy'))
     ref_small=cache(ref);ref_cat=catalog(ref_small)
     grouped=defaultdict(list);registration=[]
     for r in sorted(selected,key=lambda r:r['path']):
@@ -121,26 +128,44 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
     for filt,items in grouped.items():
         if len(items)<3:
             integration[filt]={'status':'insufficient_frames','frames':len(items)};continue
-        aligned=[];weights=[];seconds=0
+        aligned=[];weights=[];seconds=0;calibration_records=[]
+        aligned_dir=tempfile.TemporaryDirectory(prefix='alcor_aligned_')
         for r,matrix in items:
-            if binning==4:a=cache(r)
+            if calibration is not None:
+                a,cal_plan=calibration.frame(root,r,binning=binning)
+                a=np.array(a,dtype=np.float32)
+                bg=sep.Background(a,bw=max(32,256//binning),bh=max(32,256//binning))
+                background=float(bg.globalback)
+                diff=np.diff(a[::4],axis=1);diff=diff[np.isfinite(diff)]
+                noise=float(1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2))
+                calibration_records.append({'path':r['path'],**cal_plan,
+                    'calibrated_background_adu':background,'calibrated_noise_adu':noise})
+            elif binning==4:a=cache(r)
             else:
                 with fits.open(root/'raw'/r['path'],memmap=False) as hdus:
                     a=np.asarray(next(x.data for x in hdus if int(x.header.get('NAXIS',0))==2),dtype=np.float32)
                 if binning!=1:a=bin_mean(a,binning)
+            if calibration is None:background=float(r['background_adu']);noise=max(float(r['noise_adu']),1)
             # Only a scalar pedestal. Do not fit away extended nebulae automatically.
             scale=scales[r['path']]
-            a=(a-float(r['background_adu']))/float(r['exposure'])*scale
-            aligned.append(warp_affine(a,rebin_matrix(matrix,4,binning),shape,backend=backend))
-            weights.append((float(r['exposure'])/(max(float(r['noise_adu']),1)*scale))**2)
+            a=(a-background)/float(r['exposure'])*scale
+            aligned_path=Path(aligned_dir.name)/f'{len(aligned):04d}.npy'
+            np.save(aligned_path,warp_affine(a,rebin_matrix(matrix,4,binning),shape,backend=backend))
+            aligned.append(np.load(aligned_path,mmap_mode='r'))
+            weights.append((float(r['exposure'])/(max(noise,1e-6)*scale))**2)
             seconds+=float(r['exposure'])
         weights=np.asarray(weights);weights=np.clip(weights/np.median(weights),.05 if photometric_scales is not None else .25,4)
         master=stack(aligned,StackConfig(method='sigma_clip_mean',sigma=3,max_iterations=3,tile_size=384,backend=backend),weights=weights)
         del aligned
+        aligned_dir.cleanup()
         masters[filt]=master
         head=fits.Header();head['OBJECT']=target;head['FILTER']=filt;head['EXPTIME']=seconds
-        head['NCOMBINE']=len(items);head['SOFTBIN']=binning;head['BUNIT']='ADU/s';head['CALSTAT']='LIGHTS_ONLY'
-        head['HISTORY']='Scalar background removed; registered and sigma-clipped. No dark/flat correction.'
+        head['NCOMBINE']=len(items);head['SOFTBIN']=binning;head['BUNIT']='ADU/s'
+        head['CALSTAT']='CALIBRATED' if calibration is not None else 'LIGHTS_ONLY'
+        if calibration is not None:
+            head['CALID']=calibration.identity
+            head['HISTORY']='Native detector calibration before binning/registration; see per-frame report.'
+        else:head['HISTORY']='Scalar background removed; registered and sigma-clipped. No dark/flat correction.'
         head['PHOTNORM']=photometric_scales is not None
         if photometric_scales is not None:head['HISTORY']='Same-filter stellar-flux normalization; inverse variance weights include scaling.'
         fits.PrimaryHDU(master,header=head).writeto(out/(f'master_{filt}_bin{binning}.fits'),overwrite=True)
@@ -150,7 +175,8 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
             entry=by_night.setdefault(r['night'],{'frames':0,'seconds':0.})
             entry['frames']+=1;entry['seconds']+=float(r['exposure'])
         integration[filt]={'status':'integrated','frames':len(items),'seconds':seconds,
-                           'by_night':by_night,'weights':weights.tolist()}
+                           'by_night':by_night,'weights':weights.tolist(),'calibration':calibration_records}
+        atomic_json(out/'integration_progress.json',integration)
         print('MASTER',filt,len(items),seconds,flush=True)
     palette=None
     if all(k in masters for k in ['SII','Ha','OIII']):channels=['SII','Ha','OIII'];palette='SHO mapped colour'
@@ -188,8 +214,9 @@ def process_target(root,target,night=None,binning=4,backend='gpu',include_review
                                         'weighting':'Inverse variance after flux normalization; not absolute photometry.'},
             'observing_nights':sorted({r['night'] for items in grouped.values() if len(items)>=3 for r,_ in items}),
             'channels':integration,'display_gains':gains,'crop_xy':[x0,y0,x1,y1],
-            'limitations':['Lights only: no matching darks/flats supplied.','Quicklook uses global display balance, not measured filter transmission.',
+            'limitations':[('Sensor-calibrated; inspect per-frame modes and flat optical compatibility.' if calibration is not None else 'Lights only: no matching darks/flats supplied.'),'Quicklook uses global display balance, not measured filter transmission.',
                           'Scalar sky offsets only; gradients/halos may remain.','Candidate is a screening result, not guaranteed production suitability.'],
+            'calibration_library':calibration.report if calibration is not None else None,
             'selection':{'include_review':include_review,'overrides':overrides},'output':str(out)}
     atomic_json(out/'processing_report.json',report)
     return report

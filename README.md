@@ -321,14 +321,15 @@ frame = ai.read_fits("light_001.fts")
 quality = ai.measure_frame(frame.data)
 
 master_bias = ai.make_master(bias_arrays)
-master_dark = ai.make_master(dark_arrays)
-master_flat = ai.make_master(flat_arrays, normalize=True)
+master_dark = ai.make_master(dark_arrays)  # raw darks already contain bias
+# Bias-correct short flats; use matched flat-darks if their dark signal matters.
+master_flat = ai.make_master([f - master_bias for f in flat_arrays], normalize=True)
 
 calibration = ai.CalibrationSet(
-    bias=master_bias,
     dark=master_dark,
     flat=master_flat,
     dark_exposure=300.0,
+    dark_includes_bias=True,
 )
 calibrated = ai.calibrate(frame.data, calibration, exposure=300.0)
 

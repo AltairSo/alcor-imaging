@@ -75,7 +75,7 @@ def relative_throughput(flux, minimum_stars=20):
 
 
 def audit_target(root,target,nights,reference_path,minimum_throughput=.65,
-                 minimum_overlap=.8,minimum_stars=20):
+                 minimum_overlap=.8,minimum_stars=20,calibration=None):
     root=Path(root)
     rows=json.loads((root/'quality/frame_report.json').read_text())
     op=root/'quality/overrides.json'
@@ -90,7 +90,10 @@ def audit_target(root,target,nights,reference_path,minimum_throughput=.65,
     if not selected or len({compatible_key(r) for r in selected})!=1:
         raise ValueError('Expected a nonempty, compatible light-frame selection')
     ref=choose_reference(selected,reference_path)
-    def load(r):return np.load(root/'quality/cache'/(r['id']+'.npy'))
+    if calibration is not None:calibration.prefetch(root,selected)
+    def load(r):
+        if calibration is not None:return calibration.frame(root,r,binning=4)[0]
+        return np.load(root/'quality/cache'/(r['id']+'.npy'))
     reference=load(ref);refcat=catalog(reference)
     bg=sep.Background(np.ascontiguousarray(reference),bw=64,bh=64)
     obj=sep.extract(reference-bg.back(),5,err=bg.rms(),minarea=5)
@@ -136,7 +139,9 @@ def audit_target(root,target,nights,reference_path,minimum_throughput=.65,
             'minimum_stars':minimum_stars,'control_stars':len(positions),
             'method':'Same-filter, same-star aperture flux rates; per-filter 90th-percentile reference. Local annular sky; no catalogue or external image.',
             'aperture_bin4':4.5,'sky_annulus_bin4':[7,10.5],
-            'records':records,'scale_factors':scales,'decisions':decisions}
+            'records':records,'scale_factors':scales,'decisions':decisions,
+            'calibration_library':calibration.identity if calibration is not None else None}
     folder=root/'quality'/re.sub(r'[^A-Za-z0-9_-]+','_',target).strip('_')
+    if calibration is not None:folder=folder/'calibrated'/calibration.identity
     atomic_json(folder/'stellar_flux_audit.json',result)
     return result

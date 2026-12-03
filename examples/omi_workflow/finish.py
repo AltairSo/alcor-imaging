@@ -227,7 +227,7 @@ def render(report, *, settings=None, output_name='finished', parameters=None):
                        'black_fraction':float((img.max(-1)==0).mean()),'clipped_fraction':float((img.max(-1)>=1).mean())}
     result={'target':report['target'],'input_run':str(inp),'source_run':str(source),'binning':binning,
             'parameters':p,'settings':settings,'palette_settings':palette_settings,'metrics':metrics,'exports':exports,'output':str(out),
-            'limitations':['Lights only; not dark/flat calibrated.','Global mapped narrowband colours; RGB uses empirical stellar balance, not catalogue calibration.',
+            'limitations':[('Sensor calibrated; exact per-frame corrections are in processing_report.json.' if report.get('calibration_library') else 'Lights only; not dark/flat calibrated.'),'Global mapped narrowband colours; RGB uses empirical stellar balance, not catalogue calibration.',
                           'Monotonic per-channel display curve; presentation pixels are not photometric fluxes.'],
             'method':'B20 global matrix and soft highlight curve; wavelet noise reduction; no external or generated detail.'}
     atomic_json(out/'render_report.json',result)

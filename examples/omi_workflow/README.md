@@ -31,7 +31,7 @@ Use `reject` to exclude a frame explicitly. Preserve the explanation.
 
 ## Limits
 
-The workflow does not invent calibration frames. Current supplied lights are not dark/flat calibrated, so fixed-pattern noise, halos and illumination errors can remain. It subtracts only scalar sky offsets, avoiding an automatic fit that might erase extended nebulae.
+The workflow does not invent calibration frames. `sensor_calibration.py` builds a separate reusable library from supplied bias, dark and flat FITS. Exact-exposure darks include bias and replace the separate bias subtraction; missing dark exposures fail closed unless explicitly configured for bias/flat-only correction. Calibration happens at native sensor resolution before binning or registration. It subtracts only scalar sky offsets afterward, avoiding an automatic fit that might erase extended nebulae.
 
 SHO/HOO are explicitly mapped colour palettes. RGB is an approximate preview until reference-star calibration is performed. Display gains are global and recorded. There is no external-image blending, generative detail, star replacement, or local hue patch mapping.
 
@@ -68,8 +68,8 @@ export checks are saved in `render_report.json`; scientific masters are unchange
 
 No external photograph, generated structure or replacement star is used. The
 optional constrained background-plane fit is off by default because broad real
-nebulosity can resemble a sky gradient. These remain lights-only results until
-matching detector calibration is supplied.
+nebulosity can resemble a sky gradient. The report distinguishes sensor-calibrated
+results from explicitly requested lights-only processing.
 
 An explicitly supplied `halo_models` setting can subtract a measured smooth
 stellar halo for a reviewed target. It is never inferred or enabled by default;
@@ -140,7 +140,50 @@ full-size PNG/TIFF plus a 1920-pixel-wide downsample. It adds no stars or detail
 Validation (run in Colab):
 
 ```bash
-python -m pytest -q examples/omi_workflow/test_workflow.py
+python -m pytest -q tests/test_calibration.py examples/omi_workflow/test_workflow.py examples/omi_workflow/test_sensor_calibration.py
 ```
+
+## Matched sensor library
+
+Archive calibration sources under a separate `B20_Calibration_Library/raw` tree.
+`build_library` verifies camera/gain/offset/binning/geometry, temperature range,
+flat level and saturation, then builds native-resolution masters using tiled
+GPU sigma-clipped means. Each master retains source SHA-256 checksums and its
+combination method. Verified buffered copies stage originals and masters on Colab disk before memory-mapped tiled processing, avoiding random access through the Drive mount. This bounds RAM use on a standard Colab GPU.
+The raw originals, master FITS, normalized NPY arrays and detector-defect map all
+remain on Drive; temporary staging copies live only in Colab.
+
+`SensorLibrary.plan` checks every light against the actual master metadata.
+No raw dark is exposure-scaled. Set `allow_bias_only_exposures=(90,)` only after
+reviewing the absence of matching 90-second darks; the per-frame report then
+explicitly records `BIAS_FLAT_NO_MATCHED_DARK`. Flats currently use master bias
+correction. The unscaled shortest-dark residual must be below 0.2% of the flat
+signal outside persistent hot pixels, otherwise the build stops for flat-dark
+review. This bound does not establish the camera's response at every exposure.
+Optical/dust compatibility cannot be proved from headers alone: inspect new
+flats on historical light frames before accepting those reprocessings.
+
+Header agreement is necessary, not sufficient. Application rejects a matched
+dark whose median exceeds the measured light background by more than five
+robust noise estimates. Inspect acquisition stability and spatial structure as
+well. `exclude_darks_reason` can quarantine a bad dark set during construction;
+it requires an independent `flat_dark_bound` containing `upper_adu`,
+`exposure_seconds`, and recorded `evidence`. That limited branch builds bias and
+flats only, records every excluded dark, and derives no hot-pixel map from them.
+Its conservative bulk bound must remain below 0.2% of the flat signal. It is not
+a pixel-level proof for defects. Explicit bias-only light exposures are still
+required. Never rescale or remove the mean of contaminated darks to make them
+look compatible.
+
+Pass the library to both `audit_target(..., calibration=library)` and
+`process_target(..., calibration=library)`. Calibrated caches are separate from
+old raw caches. Photometric factors and integration noise weights are recomputed
+after correction. The library identity and explicit missing-dark policy enter
+the processing hash, keeping the preceding results available for comparison.
+
+In the array-level core API, `CalibrationSet.dark` means bias-subtracted dark
+current unless `dark_includes_bias=True`. Exposure scaling requires explicit
+`scale_dark=True` and a bias-subtracted master. Existing callers that relied on
+implicit scaling must opt in after validating that assumption for their camera.
 
 References: [Dropbox direct downloads](https://help.dropbox.com/share/force-download), [folder-download limits](https://help.dropbox.com/sync/download-entire-folders), [Colab limits](https://research.google.com/colaboratory/faq.html), [Astropy ephemerides](https://docs.astropy.org/en/stable/coordinates/solarsystem.html).

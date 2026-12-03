@@ -25,10 +25,20 @@ class Frame:
 
 @dataclass(frozen=True, slots=True)
 class CalibrationSet:
+    """Prepared sensor masters, all in native detector coordinates.
+
+    ``dark`` is bias-subtracted dark current by default. Set
+    ``dark_includes_bias=True`` for an uncalibrated master dark; it then replaces
+    the separate bias subtraction. Scaling is opt-in and is only permitted for
+    bias-subtracted dark current whose exposure response has been validated.
+    ``flat`` must already have its own bias/dark correction applied.
+    """
     bias: NDArray[np.floating[Any]] | None = None
     dark: NDArray[np.floating[Any]] | None = None
     flat: NDArray[np.floating[Any]] | None = None
     dark_exposure: float | None = None
+    dark_includes_bias: bool = False
+    scale_dark: bool = False
 
 
 @dataclass(frozen=True, slots=True)

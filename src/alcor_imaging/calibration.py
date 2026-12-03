@@ -39,7 +39,13 @@ def calibrate(
     exposure: float | None = None,
     clip_flat_floor: float = 1e-3,
 ) -> FloatImage:
-    """Apply master bias, exposure-scaled dark, and normalized flat correction."""
+    """Apply explicitly typed sensor masters before binning or registration.
+
+    Dark exposure must match unless ``scale_dark`` is explicitly enabled for a
+    bias-subtracted master. Negative calibrated values remain unclipped.
+    """
+    if not np.isfinite(clip_flat_floor) or clip_flat_floor <= 0:
+        raise ValueError("clip_flat_floor must be positive and finite.")
     result = as_float_image(light, copy=True)
     bias = as_float_image(calibration.bias) if calibration.bias is not None else None
     dark = as_float_image(calibration.dark) if calibration.dark is not None else None
@@ -51,17 +57,26 @@ def calibrate(
                 f"{name} shape {image.shape} does not match light shape {result.shape}."
             )
 
-    if bias is not None:
+    if bias is not None and not (dark is not None and calibration.dark_includes_bias):
         result -= bias
     if dark is not None:
         scale = 1.0
         if calibration.dark_exposure is not None:
-            if exposure is None or exposure <= 0 or calibration.dark_exposure <= 0:
+            if (exposure is None or not np.isfinite(exposure) or exposure <= 0
+                    or not np.isfinite(calibration.dark_exposure) or calibration.dark_exposure <= 0):
                 raise ValueError("Positive light and dark exposures are required for dark scaling.")
             scale = exposure / calibration.dark_exposure
+            if not np.isclose(scale, 1.0, rtol=1e-6, atol=0):
+                if calibration.dark_includes_bias:
+                    raise ValueError("Cannot scale a dark that includes bias.")
+                if not calibration.scale_dark:
+                    raise ValueError("Dark exposure mismatch; validated dark scaling must be explicitly enabled.")
         result -= dark * scale
     if flat is not None:
-        normalized_flat = flat / np.median(finite_values(flat))
+        flat_median = float(np.median(finite_values(flat)))
+        if not np.isfinite(flat_median) or flat_median <= 0:
+            raise ValueError("Flat median must be positive and finite.")
+        normalized_flat = flat / flat_median
         valid = np.isfinite(normalized_flat) & (normalized_flat > clip_flat_floor)
         result = np.divide(result, normalized_flat, out=np.full_like(result, np.nan), where=valid)
     return result.astype(np.float32, copy=False)
