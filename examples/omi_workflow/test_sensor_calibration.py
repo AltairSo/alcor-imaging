@@ -106,6 +106,32 @@ def test_contaminated_dark_is_rejected_even_when_headers_match(sensor):
         library.apply(tmp/'faint.fits')
 
 
+def test_stellar_audit_accepts_read_only_calibrated_cache(tmp_path):
+    import json
+    from photometry import audit_target
+    yy,xx=np.mgrid[:256,:256]
+    image=np.full((256,256),500.,dtype=np.float32)
+    rng=np.random.default_rng(28)
+    for y in [30,75,120,165,210]:
+        for x in [30,75,120,165,210]:
+            sx,sy=np.array([x,y])+rng.uniform(-7,7,2)
+            image+=rng.uniform(100,300)*np.exp(-((xx-sx)**2+(yy-sy)**2)/3)
+    image+=rng.normal(0,.1,image.shape).astype('float32')
+    np.save(tmp_path/'cache.npy',image)
+    rows=[{'path':f'night/{i}.fits','id':str(i),'night':'night','object':'test',
+           'filter':'Ha','exposure':300.,'image_type':'LIGHT','status':'candidate',
+           'shape':[1024,1024],'fwhm_px':5.,'camera':'test','gain':100,'offset':50,
+           'bin_x':1,'bin_y':1} for i in range(3)]
+    (tmp_path/'quality').mkdir();(tmp_path/'quality/frame_report.json').write_text(json.dumps(rows))
+    class Sensor:
+        identity='readonly'
+        def prefetch(self,*args):pass
+        def frame(self,*args,**kwargs):return np.load(tmp_path/'cache.npy',mmap_mode='r'),{}
+    audit=audit_target(tmp_path,'test',['night'],rows[0]['path'],calibration=Sensor())
+    assert len(audit['scale_factors'])==3
+    assert min(r['comparison_stars'] for r in audit['records'])>=20
+
+
 def test_excluded_darks_cannot_be_used_and_require_independent_evidence(sensor):
     library,bias,current,flat,tmp=sensor
     root=tmp/'library'

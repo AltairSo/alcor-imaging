@@ -95,7 +95,9 @@ def audit_target(root,target,nights,reference_path,minimum_throughput=.65,
         if calibration is not None:return calibration.frame(root,r,binning=4)[0]
         return np.load(root/'quality/cache'/(r['id']+'.npy'))
     reference=load(ref);refcat=catalog(reference)
-    bg=sep.Background(np.ascontiguousarray(reference),bw=64,bh=64)
+    # SEP requests a writable buffer even when it only measures background.
+    # Calibrated frames are intentionally read-only memory-mapped caches.
+    bg=sep.Background(np.array(reference,dtype=np.float32,order='C',copy=True),bw=64,bh=64)
     obj=sep.extract(reference-bg.back(),5,err=bg.rms(),minarea=5)
     obj=obj[(obj['a']>.6)&(obj['b']>.45)&(obj['b']/obj['a']>.6)&(obj['npix']<300)&
             (obj['peak']+float(bg.globalback)<4000)]
