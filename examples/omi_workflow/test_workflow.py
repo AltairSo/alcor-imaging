@@ -106,6 +106,36 @@ def test_reference_override_cannot_bypass_frame_selection():
         choose_reference(selected,'rejected.fits')
 
 
+def test_cloudy_audit_anchor_is_replaced_without_reaccepting_it():
+    from photometry import select_integration_reference
+    records=[{'path':'cloudy','filter':'OIII','status':'excluded','overlap':1.,
+              'relative_transparency':.55,'rms_binned_px':0.,'reason':'Cloud attenuation'},
+             {'path':'clear','filter':'OIII','status':'accepted','overlap':.999,
+              'relative_transparency':1.,'rms_binned_px':.15},
+             {'path':'barely_usable','filter':'OIII','status':'accepted','overlap':1.,
+              'relative_transparency':.66,'rms_binned_px':.05},
+             {'path':'wrong_field','filter':'OIII','status':'excluded','overlap':.2,
+              'relative_transparency':1.,'rms_binned_px':.01}]
+    audit={'reference':'cloudy','records':records,'minimum_overlap':.8,
+           'scale_factors':{'clear':1.,'barely_usable':1/.66}}
+    before=json.dumps(audit,sort_keys=True)
+    selection=select_integration_reference(audit)
+    assert selection['path']=='clear' and selection['changed']
+    assert selection['audit_reference']=='cloudy' and 'Cloud' in selection['reason']
+    assert json.dumps(audit,sort_keys=True)==before
+
+
+def test_accepted_explicit_anchor_remains_and_empty_selection_fails():
+    from photometry import select_integration_reference
+    row={'path':'anchor','filter':'Ha','status':'accepted','overlap':1.,'rms_binned_px':0.}
+    audit={'reference':'anchor','records':[row],'minimum_overlap':.8,'scale_factors':{'anchor':1.}}
+    assert select_integration_reference(audit)=={'path':'anchor','audit_reference':'anchor',
+        'changed':False,'reason':'The inspected reference passed the stellar audit.'}
+    audit['scale_factors']={}
+    with pytest.raises(ValueError,match='No audited'):
+        select_integration_reference(audit)
+
+
 @pytest.mark.parametrize('name',['../outside.fits','/absolute.fits','a/../../x','a\\..\\x'])
 def test_unsafe_paths(name):
     with pytest.raises(ValueError):archive.safe_relative(name)

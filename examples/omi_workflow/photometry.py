@@ -74,6 +74,35 @@ def relative_throughput(flux, minimum_stars=20):
     return level/clear,count,scatter
 
 
+def select_integration_reference(audit):
+    """Retain the inspected field while never reinserting a rejected anchor.
+
+    A geometrically useful template can itself fail the transparency audit.
+    Its accepted, already-matched neighbours provide the integration anchor.
+    This changes framing only; it does not relax any frame-selection decision.
+    """
+    anchor = audit['reference']
+    accepted = [r for r in audit['records'] if r['status'] == 'accepted'
+                and r['path'] in audit['scale_factors']
+                and r.get('overlap', 0) >= audit['minimum_overlap']]
+    if not accepted:
+        raise ValueError('No audited, overlapping light can anchor integration')
+    if any(r['path'] == anchor for r in accepted):
+        return {'path': anchor, 'audit_reference': anchor, 'changed': False,
+                'reason': 'The inspected reference passed the stellar audit.'}
+    previous = next((r for r in audit['records'] if r['path'] == anchor), {})
+    same_filter = [r for r in accepted if r['filter'] == previous.get('filter')]
+    pool = same_filter or accepted
+    full_field = [r for r in pool if r['overlap'] >= .98]
+    pool = full_field or pool
+    clear = [r for r in pool if (r.get('relative_transparency') or 0) >= .9]
+    pool = clear or pool
+    chosen = min(pool, key=lambda r: (r.get('rms_binned_px', float('inf')), r['path']))
+    return {'path': chosen['path'], 'audit_reference': anchor, 'changed': True,
+            'reason': previous.get('reason', 'Original anchor did not pass the stellar audit.'),
+            'selection': 'Accepted same-field neighbour; prefer the same filter, full overlap and clear throughput, then minimum stellar registration residual.'}
+
+
 def audit_target(root,target,nights,reference_path,minimum_throughput=.65,
                  minimum_overlap=.8,minimum_stars=20,calibration=None):
     root=Path(root)
@@ -136,7 +165,7 @@ def audit_target(root,target,nights,reference_path,minimum_throughput=.65,
     for rec in records:
         if rec['status']=='excluded':
             decisions[rec['path']]={'status':'review','reason':rec['reason'],'source':'stellar_flux_audit'}
-    result={'target':target,'nights':list(nights),'reference':reference_path,
+    result={'target':target,'nights':list(nights),'reference':ref['path'],
             'minimum_throughput':minimum_throughput,'minimum_overlap':minimum_overlap,
             'minimum_stars':minimum_stars,'control_stars':len(positions),
             'method':'Same-filter, same-star aperture flux rates; per-filter 90th-percentile reference. Local annular sky; no catalogue or external image.',

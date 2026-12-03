@@ -162,14 +162,18 @@ HOO and its amber/blue alternative both use only Hα and OIII; SHO requires meas
     code('''#@title 6. Process the chosen target on the GPU and save results
 from process import process_target
 if RUN_PROCESSING:
-    from photometry import audit_target
+    from photometry import audit_target,select_integration_reference
     selected_nights=[OBSERVING_NIGHT] if OBSERVING_NIGHT else sorted({r['night'] for r in rows if r.get('object')==TARGET})
     audit=audit_target(ROOT,TARGET,selected_nights,REFERENCE_PATH or None,calibration=calibration)
     decisions={p:{'status':'accepted','source':'stellar_flux_audit','reason':'Passed calibrated same-star audit'} for p in audit['scale_factors']}
     decisions.update(audit['decisions'])
+    reference_selection=select_integration_reference(audit)
+    if reference_selection['changed']:print('Integration reference changed:',reference_selection)
     result=process_target(ROOT,TARGET,nights=selected_nights,binning=int(BINNING),backend='gpu',
-        reference_path=REFERENCE_PATH or None,calibration=calibration,
+        reference_path=reference_selection['path'],calibration=calibration,
         photometric_scales=audit['scale_factors'],selection_overrides=decisions)
+    result['photometric_reference_selection']=reference_selection
+    atomic_json(Path(result['output'])/'processing_report.json',result)
     for channel,record in result['channels'].items():
         print(channel,record['status'],record['frames'],'frames',record.get('seconds',0),'seconds')
     print('Results:',result['output'])
