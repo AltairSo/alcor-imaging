@@ -50,6 +50,15 @@ to an SHO/HOO session does not change its narrowband presentation settings;
 explicit settings still override every palette. The effective settings for each
 export are recorded under `palette_settings` in `render_report.json`.
 
+If a bright nebula loses colour during stretching, `finish.render(...,
+settings={'preserve_hue': True, 'saturation': 1.1, 'chroma_floor': 0.04})`
+applies one luminance curve while retaining positive linear channel ratios
+before saturation and gamut compression. `chroma_floor` gently reduces uncertain
+colour near the display background; it is not a signal-to-noise measurement.
+These options affect presentation only. The existing per-channel stretch remains
+the default; inspect both the full field and native-scale crops when selecting a
+finish. Narrowband palettes remain mapped colour, not natural RGB.
+
 For an optional softer presentation, run `soft_presentation.soften(finished_folder)`
 in Colab with these example modules on the Python path. It creates separate
 `SHO_Soft_Clouds` PNG/TIFF files, comparisons and a method report. It protects

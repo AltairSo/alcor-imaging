@@ -10,6 +10,32 @@ import archive
 from quality import star_measurements, refine_field_metrics, inspect_one
 
 
+def test_shared_colour_stretch_retains_hue_and_equal_luminance():
+    from finish import stretch_colour
+    luma=np.array([.2126,.7152,.0722],np.float32)
+    # Different brightnesses of one emission ratio should keep the same hue.
+    colour=np.array([.8,.35,.2],np.float32)
+    flux=np.array([.001,.1,1.,10.],np.float32)
+    scene=flux[:,None]*colour
+    out=stretch_colour(scene,preserve_hue=True)
+    excess=out-.012
+    np.testing.assert_allclose(excess/excess[:,1,None],
+        np.broadcast_to(colour/colour[1],scene.shape),rtol=1e-5)
+    # The chromatic and neutral versions have equal displayed luminance.
+    neutral=np.repeat((scene@luma)[:,None],3,axis=1)
+    reference=stretch_colour(neutral,preserve_hue=True)
+    np.testing.assert_allclose(out@luma,reference@luma,rtol=1e-6,atol=1e-7)
+    assert np.all(np.diff(out@luma)>0)
+    assert np.isfinite(stretch_colour(np.zeros((2,3)),preserve_hue=True)).all()
+
+
+def test_legacy_colour_stretch_is_unchanged():
+    from finish import stretch_colour,tone
+    rgb=np.array([[-1,0,.001],[.1,1,10]],np.float32)
+    old=.012+.975*np.power(np.clip((tone(rgb,strength=8,shoulder=1.9)-.012)/.975,0,1),1.08)
+    np.testing.assert_array_equal(stretch_colour(rgb),old)
+
+
 def test_stellar_colour_retains_nebula_and_luminance():
     from stellar_colour import transfer_chroma, colour_ratio, LUMA
     yy,xx=np.mgrid[:96,:96]

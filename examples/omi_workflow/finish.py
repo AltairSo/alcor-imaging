@@ -138,6 +138,24 @@ def tone(a, strength=6., shoulder=2.):
     return .012+.975*v/(v+shoulder)
 
 
+def stretch_colour(rgb, *, strength=8., shoulder=1.9, power=1.08, preserve_hue=False):
+    """Optional shared luminance curve preserves positive linear colour ratios.
+
+    The shared curve operates before gamut compression and saturation. This
+    avoids independently compressing bright nebular channels toward gray.
+    The historic per-channel rendering remains the default.
+    """
+    if not preserve_hue:
+        img=tone(rgb,strength=strength,shoulder=shoulder)
+        return .012+.975*np.power(np.clip((img-.012)/.975,0,1),power)
+    linear=np.maximum(np.asarray(rgb),0)
+    lum=linear@np.array([.2126,.7152,.0722],np.float32)
+    stretched=tone(lum,strength=strength,shoulder=shoulder)
+    stretched=.012+.975*np.power(np.clip((stretched-.012)/.975,0,1),power)
+    gain=(stretched-.012)/np.maximum(lum,1e-12)
+    return .012+linear*gain[...,None]
+
+
 def compress_gamut(rgb, gray):
     """Reduce chroma only as needed to retain hue at the display boundaries."""
     gray=np.clip(gray,.012,.99)
@@ -207,12 +225,17 @@ def render(report, *, settings=None, output_name='finished', parameters=None):
     for name,rgb in palettes.items():
         display=presentation_settings(name,overrides)
         palette_settings[name]=display
-        img=tone(rgb,strength=float(display['strength']),shoulder=float(display['shoulder']))
-        # A common display curve and saturation adjustment; no spatial hue map.
-        img=.012+.975*np.power(np.clip((img-.012)/.975,0,1),float(display['power']))
+        img=stretch_colour(rgb,strength=float(display['strength']),
+            shoulder=float(display['shoulder']),power=float(display['power']),
+            preserve_hue=bool(display.get('preserve_hue',False)))
+        # No spatial hue map. Optional smooth low-signal chroma attenuation
+        # prevents uncertain near-background colour ratios dominating the sky.
         lum=img@np.array([.2126,.7152,.0722],np.float32)
         saturation=float(display['saturation'])
-        img=lum[...,None]+saturation*(img-lum[...,None])
+        chroma_floor=float(display.get('chroma_floor',0))
+        if chroma_floor<0:raise ValueError('chroma_floor must be nonnegative')
+        chroma_weight=np.maximum(lum-.012,0)/(np.maximum(lum-.012,0)+chroma_floor) if chroma_floor else np.ones_like(lum)
+        img=lum[...,None]+(saturation*chroma_weight)[...,None]*(img-lum[...,None])
         amount=float(display['local_contrast'])
         detail=gaussian_filter(lum,2/binning)-gaussian_filter(lum,40/binning)
         ratio=np.clip((lum+amount*detail)/np.maximum(lum,.012),.8,1.2)
@@ -228,7 +251,8 @@ def render(report, *, settings=None, output_name='finished', parameters=None):
     result={'target':report['target'],'input_run':str(inp),'source_run':str(source),'binning':binning,
             'parameters':p,'settings':settings,'palette_settings':palette_settings,'metrics':metrics,'exports':exports,'output':str(out),
             'limitations':[('Sensor calibrated; exact per-frame corrections are in processing_report.json.' if report.get('calibration_library') else 'Lights only; not dark/flat calibrated.'),'Global mapped narrowband colours; RGB uses empirical stellar balance, not catalogue calibration.',
-                          'Monotonic per-channel display curve; presentation pixels are not photometric fluxes.'],
+                          ('Shared luminance display curve before gamut compression and saturation.' if settings.get('preserve_hue',False) else 'Monotonic per-channel display curve.')+' Presentation pixels are not photometric fluxes.',
+                          'Optional low-signal chroma attenuation is display-only and does not measure or recover missing colour.'],
             'method':'B20 global matrix and soft highlight curve; wavelet noise reduction; no external or generated detail.'}
     atomic_json(out/'render_report.json',result)
     print('FINISHED',report['target'],out,exports,flush=True)
